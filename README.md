@@ -28,6 +28,12 @@
   <a href="https://huggingface.co/datasets/chengpingan/masked-diffusion-decoder-results">
     <img src="https://img.shields.io/badge/Data-Table%201%20CSV-ff9d00?logo=huggingface&logoColor=white"/>
   </a>
+  <a href="https://doi.org/10.5281/zenodo.25407571">
+    <img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25407571-1682d4?logo=zenodo&logoColor=white"/>
+  </a>
+  <a href="https://modelscope.cn/datasets/pingan1112321/masked-diffusion-decoder-results">
+    <img src="https://img.shields.io/badge/ModelScope-Table%201%20CSV-624aff"/>
+  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-green.svg"/>
   </a>
@@ -61,7 +67,7 @@
 - **核心发现（两类解码偏差与任务依赖性）**：掩码扩散语言模型（LLaDA、Dream 等）的不确定性采样存在**刚性边界偏差**（首尾位置被提前揭开，坍缩为 U 形轨迹）与**平凡词偏差**（过度优先标点、空格等高频低信息量 token）。固定步数预算下，Confidence 采样在 GSM8K 上落后于 Semi-AR（`59.1%` vs. `77.9%`，论文 Figure 2），但在 4×4 数独上反而领先，表明解掩码顺序需匹配任务结构。
 - **方法与量化结果**：**UNCODE** 通过位置感知轨迹加权与参考语料词频校准置信度进行免训练校准（不改模型权重与架构），在 3 个 MDM 底座（含 LLaDA、Dream）× 7 项推理/规划基准上平均提升 **>7%**（如 LLaDA-8B-Instruct 均分 `33.6 → 42.7`、MATH-500 `20.8% → 34.8%`；LLaDA-1.5-8B GSM8K 达 `82.2%`）。
 - **与并行加速采样器的关系**：可免训练即插即用叠加至 `τ-leaping`、`EB-Sampler`、`Fast-dLLM` 等并行采样器，在保留原有 **2–4×** 加速比的同时额外带来 **>3%–7%** 精度增益（详见论文表 2 与附录 A.8）。
-- **直达入口**：[项目主页](https://passionate11.github.io/Uncode-project-page/) · [Unmasking Order 主题导读](https://passionate11.github.io/unmasking-order/) · [交互式 HF Space](https://huggingface.co/spaces/chengpingan/unmasking-order-in-diffusion-language-models) · [Table 1 结果 CSV](https://huggingface.co/datasets/chengpingan/masked-diffusion-decoder-results)
+- **直达入口**：[项目主页](https://passionate11.github.io/Uncode-project-page/) · [Unmasking Order 主题导读](https://passionate11.github.io/unmasking-order/) · [交互式 HF Space](https://huggingface.co/spaces/chengpingan/unmasking-order-in-diffusion-language-models) · [Table 1 结果 CSV](https://huggingface.co/datasets/chengpingan/masked-diffusion-decoder-results) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25407571) · [ModelScope 镜像](https://modelscope.cn/datasets/pingan1112321/masked-diffusion-decoder-results)
 
 </details>
 
