@@ -1,11 +1,13 @@
 # Python
 __pycache__/
 *.py[cod]
+*.pyc
 *$py.class
 *.egg-info/
 .eggs/
 build/
 dist/
+.pytest_cache/
 
 # Environments
 .venv/
@@ -22,6 +24,8 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Run outputs (keep the sample results/ that are committed; ignore bulk generations)
+# Run outputs
+results/
+heatmap_params/
 heatmap_results/
 *.log

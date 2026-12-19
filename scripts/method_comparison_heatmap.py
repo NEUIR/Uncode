@@ -87,6 +87,7 @@ def main(args):
     print('----------------- Load model -------------------')
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModel.from_pretrained(model_name, trust_remote_code=True, torch_dtype=torch.bfloat16).to(device)
+    model.eval()
     
     print('----------------- Start Answering -------------------')
     
@@ -124,12 +125,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--task', type=str, default='humaneval')
     parser.add_argument('--model_name', type=str, default='GSAI-ML/LLaDA-8B-Instruct')
-    parser.add_argument('--device', type=str, default='cuda:0')
+    parser.add_argument('--device', type=str, default='cuda:0' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--gen_length', type=int, default=256)
     parser.add_argument('--steps', type=int, default=256)
     parser.add_argument('--block_length', type=int, default=32)
     parser.add_argument('--temperature', type=float, default=0.)
-    parser.add_argument('--data_path', type=str, default='./data/humaneval.jsonl')
+    parser.add_argument('--data_path', type=str, default=os.path.join(project_root, 'data', 'humaneval.jsonl'))
     parser.add_argument('--samples_num', type=int, default=10)
     args = parser.parse_args()
     main(args)

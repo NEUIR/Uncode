@@ -20,9 +20,33 @@ from transformers import AutoTokenizer, AutoModel
 import os, sys
 current_script_path = os.path.abspath(__file__)
 scripts_dir = os.path.dirname(current_script_path)
-project_root = os.path.dirname(scripts_dir)
+REPO_ROOT = os.path.dirname(scripts_dir)
+project_root = REPO_ROOT
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
+
+
+def _default_baseline_name():
+    llada_path = os.path.join(REPO_ROOT, 'data', 'baseline', 'reference_corpus_llada.json')
+    if os.path.exists(llada_path):
+        return llada_path
+    return os.path.join(REPO_ROOT, 'data', 'baseline', 'reference_corpus.json')
+
+
+def _resolve_baseline_name(baseline_name):
+    if not baseline_name:
+        return _default_baseline_name()
+    candidates = [
+        baseline_name,
+        os.path.join(REPO_ROOT, baseline_name),
+        os.path.join(REPO_ROOT, 'data', baseline_name),
+    ]
+    if baseline_name.startswith('../data/') or baseline_name.startswith('..\\data\\'):
+        candidates.append(os.path.join(REPO_ROOT, baseline_name[3:]))
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return os.path.abspath(candidate)
+    return baseline_name
 
 def set_seed(seed):
     torch.manual_seed(seed)
@@ -48,12 +72,12 @@ class LLaDAEvalHarness(LM):
         gen_length=1024,
         block_length=1024,
         remasking='low_confidence',
-        device="cuda",
+        device=None,
         temperature=0.,
         mode='original',
         lambd=0.25,
         alpha=10,
-        baseline_name='baseline/reference_corpus.json',
+        baseline_name=None,
         thread=0.9,
         gamma=0.01,
         num_remask_tokens=4,
@@ -97,14 +121,18 @@ class LLaDAEvalHarness(LM):
         self.model = AutoModel.from_pretrained(model_path, trust_remote_code=True, torch_dtype=torch.bfloat16, **model_kwargs)
         self.model.eval()
 
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
         if self.accelerator is not None:
             self.model = self.accelerator.prepare(self.model)
             self.device = torch.device(f'{self.accelerator.device}')
             self._rank = self.accelerator.local_process_index
             self._world_size = self.accelerator.num_processes
-        else: 
-            self.model = self.model.to(device)
+        else:
+            self.model = self.model.to(self.device)
+            self._rank = 0
+            self._world_size = 1
 
         self.mask_id = mask_id
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
@@ -125,7 +153,7 @@ class LLaDAEvalHarness(LM):
         self.remasking = remasking 
         self.alpha = alpha 
         self.lambd = lambd
-        self.baseline_name = baseline_name
+        self.baseline_name = _resolve_baseline_name(baseline_name)
         self.thread = thread
         self.gamma = gamma
         self.num_remask_tokens = num_remask_tokens
@@ -265,7 +293,8 @@ class LLaDAEvalHarness(LM):
                 is_target_greedy_dec = self.suffix_greedy_prediction(prefix, target)
 
                 out.append((ll, 1.0 if is_target_greedy_dec else 0.0))
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         return out
 
     def loglikelihood_rolling(self, requests):
@@ -290,40 +319,66 @@ class LLaDAEvalHarness(LM):
             stop_tokens = elem["until"]
             if self.mode == 'original':
                 from src.generate import generate
-                generated_answer = generate(self.model, prompt, self.steps, self.gen_length, self.block_length, self.temperature, cfg_scale=0., remasking=self.remasking)
+                generated_answer = generate(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.temperature, cfg_scale=0., remasking=self.remasking, mask_id=self.mask_id,
+                )
             elif self.mode == 'pc_sampler':
                 from src.generate import generate_with_pc_sampler
-                generated_answer = generate_with_pc_sampler(self.model, prompt, self.steps, self.gen_length, self.block_length, self.lambd, self.alpha, 
-                                               self.baseline_name, self.temperature, cfg_scale=0., remasking=self.remasking)
+                generated_answer = generate_with_pc_sampler(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.lambd, self.alpha, self.baseline_name, self.temperature,
+                    cfg_scale=0., remasking=self.remasking, mask_id=self.mask_id,
+                )
             elif self.mode == 'eb_sampler':
                 from src.generate import generate_with_eb_sampler
-                generated_answer = generate_with_eb_sampler(self.model, prompt, self.gamma, self.gen_length, self.temperature, cfg_scale=0.)
+                generated_answer = generate_with_eb_sampler(
+                    self.model, prompt, self.gamma, self.gen_length, self.temperature,
+                    cfg_scale=0., mask_id=self.mask_id,
+                )
             elif self.mode == 'fast_dllm':
                 from src.generate import generate_with_fast_dllm
-                generated_answer = generate_with_fast_dllm(self.model, prompt, self.steps, self.gen_length, self.block_length, self.temperature, remasking=self.remasking, thread=self.thread)
+                generated_answer = generate_with_fast_dllm(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.temperature, remasking=self.remasking, mask_id=self.mask_id,
+                    threshold=self.thread,
+                )
+                if isinstance(generated_answer, tuple):
+                    generated_answer = generated_answer[0]
             elif self.mode == 'entropy':
                 from src.generate import generate_with_entropy
-                generated_answer = generate_with_entropy(self.model, prompt, self.steps, self.gen_length, self.block_length, self.temperature, cfg_scale=0., remasking=self.remasking)
+                generated_answer = generate_with_entropy(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.temperature, cfg_scale=0., remasking=self.remasking, mask_id=self.mask_id,
+                )
             elif self.mode == 'margin':
                 from src.generate import generate_with_margin
-                generated_answer = generate_with_margin(self.model, prompt, self.steps, self.gen_length, self.block_length, self.temperature, cfg_scale=0., remasking=self.remasking)
+                generated_answer = generate_with_margin(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.temperature, cfg_scale=0., remasking=self.remasking, mask_id=self.mask_id,
+                )
             elif self.mode == 'linear':
                 from src.generate import generate_with_linear_position
-                generated_answer = generate_with_linear_position(self.model, prompt, self.steps, self.gen_length, self.block_length, self.lambd, self.alpha, self.baseline_name, self.temperature, cfg_scale=0., remasking=self.remasking)
+                generated_answer = generate_with_linear_position(
+                    self.model, prompt, self.steps, self.gen_length, self.block_length,
+                    self.lambd, self.alpha, self.baseline_name, self.temperature,
+                    cfg_scale=0., remasking=self.remasking, mask_id=self.mask_id,
+                )
             else:
                 raise NotImplementedError(f"Mode {self.mode} not implemented.")
             
             generated_answer = self.tokenizer.decode(generated_answer[0][prompt.shape[1]:], skip_special_tokens=False)
             for stop_seq in stop_tokens:
-                    if stop_seq in generated_answer:
-                        generated_answer = generated_answer.split(stop_seq)[0]
+                if stop_seq in generated_answer:
+                    generated_answer = generated_answer.split(stop_seq)[0]
 
             # remove special tokens
             generated_answer_ids = self.tokenizer(generated_answer)["input_ids"]
             generated_answer = self.tokenizer.decode(generated_answer_ids, skip_special_tokens=True)
             out.append(generated_answer)
 
-            self.accelerator.wait_for_everyone() 
+            if self.accelerator is not None:
+                self.accelerator.wait_for_everyone() 
             
         return out
 

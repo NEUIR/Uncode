@@ -46,7 +46,7 @@ class LLaDAEvalHarness(LM):
         cfg=0.,
         gen_length=1024,
         remasking='low_confidence',
-        device="cuda",
+        device=None,
         temperature=0.,
         init_unmask_ratio=0.75,
         unmask_k=10,
@@ -91,14 +91,18 @@ class LLaDAEvalHarness(LM):
         self.model = AutoModel.from_pretrained(model_path, trust_remote_code=True, torch_dtype=torch.bfloat16, **model_kwargs)
         self.model.eval()
 
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
         if self.accelerator is not None:
             self.model = self.accelerator.prepare(self.model)
             self.device = torch.device(f'{self.accelerator.device}')
             self._rank = self.accelerator.local_process_index
             self._world_size = self.accelerator.num_processes
-        else: 
-            self.model = self.model.to(device)
+        else:
+            self.model = self.model.to(self.device)
+            self._rank = 0
+            self._world_size = 1
 
         self.mask_id = mask_id
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
@@ -255,7 +259,8 @@ class LLaDAEvalHarness(LM):
                 is_target_greedy_dec = self.suffix_greedy_prediction(prefix, target)
 
                 out.append((ll, 1.0 if is_target_greedy_dec else 0.0))
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         return out
 
     def loglikelihood_rolling(self, requests):
@@ -279,18 +284,23 @@ class LLaDAEvalHarness(LM):
             prompt = elem["question"].unsqueeze(0).to(self.device)
             stop_tokens = elem["until"]
             from src.generate import generate_with_remdm
-            generated_answer = generate_with_remdm(self.model, prompt, self.gen_length, self.init_unmask_ratio,  self.unmask_k, self.loop_steps, self.temperature, cfg_scale=self.cfg)
+            generated_answer = generate_with_remdm(
+                self.model, prompt, self.gen_length, self.init_unmask_ratio,
+                self.unmask_k, self.loop_steps, self.temperature,
+                cfg_scale=self.cfg, mask_id=self.mask_id, tokenizer=self.tokenizer,
+            )
             generated_answer = self.tokenizer.decode(generated_answer[0][prompt.shape[1]:], skip_special_tokens=False)
             for stop_seq in stop_tokens:
-                    if stop_seq in generated_answer:
-                        generated_answer = generated_answer.split(stop_seq)[0]
+                if stop_seq in generated_answer:
+                    generated_answer = generated_answer.split(stop_seq)[0]
 
             # remove special tokens
             generated_answer_ids = self.tokenizer(generated_answer)["input_ids"]
             generated_answer = self.tokenizer.decode(generated_answer_ids, skip_special_tokens=True)
             out.append(generated_answer)
 
-            self.accelerator.wait_for_everyone() 
+            if self.accelerator is not None:
+                self.accelerator.wait_for_everyone() 
             
         return out
 

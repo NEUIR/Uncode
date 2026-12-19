@@ -34,6 +34,9 @@
   <a href="https://modelscope.cn/datasets/pingan1112321/masked-diffusion-decoder-results">
     <img src="https://img.shields.io/badge/ModelScope-Table%201%20CSV-624aff"/>
   </a>
+  <a href="https://colab.research.google.com/github/NEUIR/Uncode/blob/master/notebooks/uncode_quickstart.ipynb">
+    <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"/>
+  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-green.svg"/>
   </a>
@@ -51,6 +54,7 @@
   <a href="#introduction">📖 Introduction</a> •
   <a href="#news">🎉 News</a> •
   <a href="#setup">⚙️ Setup</a> •
+  <a href="#cpu-quickstart">⚡ CPU Quickstart</a> •
   <a href="#evaluation">📃 Evaluation</a> •
   <a href="#trajectory">📈 Trajectory</a> •
   <a href="#algorithm">💻 Algorithm</a> •
@@ -120,7 +124,29 @@ cd Uncode
 conda create --name uncode python==3.10
 conda activate uncode
 pip install -r requirements.txt
+pip install --no-deps -e .
 ```
+
+<a id="cpu-quickstart"></a>
+## ⚡ 30-Second CPU Quickstart &amp; Reproducibility
+
+You can verify UNCODE's calibration formula, bundled LLaDA &amp; Dream reference corpora, and decoding debiasing **entirely on CPU with zero GPU and zero model downloads**:
+
+```bash
+# Minimal CPU-only install (torch + numpy)
+pip install -e ".[dev]"
+
+# 1. Run the <1s zero-GPU debiasing demo (LLaDA or Dream corpus)
+python examples/cpu_demo.py
+uncode-demo --corpus dream --gen-length 16 --steps 16
+
+# 2. Run the CPU unit & regression test suite across all 8 decoding modes
+pytest -q
+```
+
+- **Interactive notebook (no local setup):** Launch [`notebooks/uncode_quickstart.ipynb`](notebooks/uncode_quickstart.ipynb) directly in [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/NEUIR/Uncode/blob/master/notebooks/uncode_quickstart.ipynb) for interactive calibration plots and trajectory heatmaps on Free CPU Colab (plus an optional 1-example LLaDA-8B-Instruct GPU smoke check).
+- **Programmatic API:** `from uncode import pc_sampler_function, load_baseline_prior, generate_with_pc_sampler` exposes the core calibration and generation routines directly.
+- **Portable shell runners:** All scripts in `scripts/eval_*.sh` work from any working directory and support `DEVICE`, `MODEL_NAME`, and `BASELINE_PATH` environment overrides (e.g., `DEVICE=cuda:0 bash scripts/eval_pc_sampler.sh`).
 
 <a id="evaluation"></a>
 ## 📃 Evaluation

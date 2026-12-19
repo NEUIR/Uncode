@@ -1,3 +1,4 @@
+import math
 import torch
 import numpy as np
 import torch.nn.functional as F
@@ -9,7 +10,42 @@ project_root = os.path.dirname(scripts_dir)
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-BASE_LINE= None
+DEFAULT_LLADA_VOCAB_SIZE = 126464
+BASE_LINE = None
+_BASELINE_CACHE = {}
+
+
+def _get_model_device(model, default_device="cpu"):
+    if model is None:
+        return torch.device(default_device)
+    if hasattr(model, "device") and model.device is not None:
+        return torch.device(model.device)
+    try:
+        return next(model.parameters()).device
+    except (AttributeError, StopIteration):
+        return torch.device(default_device)
+
+
+def _resolve_baseline_path(baseline_name):
+    raw_path = os.fspath(baseline_name)
+    candidates = [
+        raw_path,
+        os.path.join(project_root, raw_path),
+        os.path.join(project_root, "data", raw_path),
+    ]
+    if raw_path.startswith("../data/") or raw_path.startswith("..\\data\\"):
+        candidates.append(os.path.join(project_root, raw_path[3:]))
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return os.path.abspath(candidate)
+    return raw_path
+
+
+def clear_baseline_cache():
+    """Clear the in-memory reference corpus cache."""
+    global BASE_LINE
+    _BASELINE_CACHE.clear()
+    BASE_LINE = None
 
 def entropy_function(probabilities):
     if probabilities.dim() != 3:
@@ -37,9 +73,13 @@ def pc_sampler_function(
 ) -> torch.Tensor:
     
     if probabilities.shape != token_ids.shape:
-        raise f"probabilities.shape: {probabilities.shape}, token_ids.shape: {token_ids.shape} must be equal"
+        raise ValueError(
+            f"probabilities.shape: {probabilities.shape}, token_ids.shape: {token_ids.shape} must be equal"
+        )
 
     device = probabilities.device
+    if bg_freq_tensor.device != device:
+        bg_freq_tensor = bg_freq_tensor.to(device)
     sequence_len = probabilities.shape[1]
     f_bg_tensor = bg_freq_tensor[token_ids]
     epsilon = 1e-9
@@ -60,15 +100,19 @@ def linear_position(
 ) -> torch.Tensor:
 
     if probabilities.shape != token_ids.shape:
-        raise f"probabilities.shape: {probabilities.shape}, token_ids.shape: {token_ids.shape} must be equal"
+        raise ValueError(
+            f"probabilities.shape: {probabilities.shape}, token_ids.shape: {token_ids.shape} must be equal"
+        )
     device = probabilities.device
+    if bg_freq_tensor.device != device:
+        bg_freq_tensor = bg_freq_tensor.to(device)
     batch_size, sequence_len = probabilities.shape
     f_bg_tensor = bg_freq_tensor[token_ids]
     epsilon = 1e-9
     cross_entropy_scores = -probabilities * torch.log(f_bg_tensor + epsilon)
     confidence = torch.clamp(cross_entropy_scores, max=alpha)
-    conf_max = confidence.view(batch_size, -1).max(dim=1, keepdim=True)[0].unsqueeze(1)
-    conf_min = confidence.view(batch_size, -1).min(dim=1, keepdim=True)[0].unsqueeze(1)
+    conf_max = confidence.max(dim=1, keepdim=True)[0]
+    conf_min = confidence.min(dim=1, keepdim=True)[0]
     denom = conf_max - conf_min
     denom[denom < 1e-9] = 1e-9
     confidence_normalized = (confidence - conf_min) / denom
@@ -77,28 +121,70 @@ def linear_position(
     final_scores = (1 - lambda_val) * confidence_normalized + lambda_val * positional_bias
     return final_scores
 
-def load_baseline(model, baseline_name):
+def load_baseline(model, baseline_name, vocab_size=None, device=None):
+    """Load background token-frequency prior tensor for UNCODE / PC-Sampler.
+
+    Supports both ``p_baseline_dict`` and ``token_frequency_dict`` JSON keys,
+    dynamically sizes the tensor to ``max(vocab_size, max_id + 1)`` (so both
+    LLaDA 126k and Dream 152k vocabularies load cleanly), and caches tensors
+    per ``(resolved_path, target_vocab_size)``.
+    """
     global BASE_LINE
-    if BASE_LINE is None:
-        from utils.load_json_or_jsonl import load_json_or_jsonl
-        p_baseline_dict = load_json_or_jsonl(baseline_name)
-        token_num_ = p_baseline_dict['num_token']
-        p_baseline_dict = p_baseline_dict['p_baseline_dict']
-        del_keys = []
-        for key in p_baseline_dict.keys():
-            del_keys.append(key)
-        for key in del_keys:
-            p_baseline_dict[int(key)] = p_baseline_dict[key]
-        for key in del_keys:
-            del p_baseline_dict[key]
-        for key in p_baseline_dict.keys():
-            p_baseline_dict[key] = p_baseline_dict[key] / token_num_
-        BASE_LINE = torch.full((126464,), 1/token_num_, device=model.device, dtype=torch.float32)
-        keys = torch.tensor(list(p_baseline_dict.keys()), device=model.device, dtype=torch.long)
-        values = torch.tensor(list(p_baseline_dict.values()), device=model.device, dtype=torch.float32)
-        BASE_LINE.scatter_(0, keys, values)
+    target_device = torch.device(device) if device is not None else _get_model_device(model)
+    resolved_path = _resolve_baseline_path(baseline_name)
+
+    if vocab_size is not None:
+        requested_vocab = int(vocab_size)
     else:
-        BASE_LINE = BASE_LINE.to(model.device)
+        model_vocab = getattr(getattr(model, "config", None), "vocab_size", None)
+        requested_vocab = int(model_vocab) if isinstance(model_vocab, int) and model_vocab > 0 else DEFAULT_LLADA_VOCAB_SIZE
+
+    cache_key = (resolved_path, requested_vocab, str(target_device))
+    if cache_key in _BASELINE_CACHE:
+        BASE_LINE = _BASELINE_CACHE[cache_key]
+        return BASE_LINE
+
+    from utils.load_json_or_jsonl import load_json_or_jsonl
+    raw_data = load_json_or_jsonl(resolved_path)
+    if not isinstance(raw_data, dict):
+        raise ValueError(f"Expected JSON object in baseline file '{resolved_path}', got {type(raw_data).__name__}.")
+
+    if "num_token" not in raw_data:
+        raise KeyError(f"Baseline file '{resolved_path}' is missing required key 'num_token'.")
+    token_num_ = raw_data["num_token"]
+    if not isinstance(token_num_, (int, float)) or token_num_ <= 0:
+        raise ValueError(f"'num_token' in '{resolved_path}' must be positive, got {token_num_!r}.")
+
+    if "p_baseline_dict" in raw_data:
+        raw_freq = raw_data["p_baseline_dict"]
+    elif "token_frequency_dict" in raw_data:
+        raw_freq = raw_data["token_frequency_dict"]
+    else:
+        raise KeyError(
+            f"Baseline file '{resolved_path}' must contain 'p_baseline_dict' or 'token_frequency_dict'."
+        )
+
+    int_keys = [int(k) for k in raw_freq.keys()]
+    max_id = max(int_keys) if int_keys else -1
+    target_vocab_size = max(requested_vocab, max_id + 1)
+
+    exact_cache_key = (resolved_path, target_vocab_size, str(target_device))
+    if exact_cache_key in _BASELINE_CACHE:
+        tensor = _BASELINE_CACHE[exact_cache_key]
+        _BASELINE_CACHE[cache_key] = tensor
+        BASE_LINE = tensor
+        return tensor
+
+    tensor = torch.full((target_vocab_size,), 1.0 / token_num_, device=target_device, dtype=torch.float32)
+    if int_keys:
+        keys = torch.tensor(int_keys, device=target_device, dtype=torch.long)
+        values = torch.tensor([v / token_num_ for v in raw_freq.values()], device=target_device, dtype=torch.float32)
+        tensor.scatter_(0, keys, values)
+
+    _BASELINE_CACHE[cache_key] = tensor
+    _BASELINE_CACHE[exact_cache_key] = tensor
+    BASE_LINE = tensor
+    return tensor
 
 def add_gumbel_noise(logits, temperature):
     '''
@@ -205,9 +291,9 @@ def get_transfer_index_dynamic(logits, temperature, remasking, mask_index, x, nu
 def generate(model, prompt, steps=128, gen_length=128, block_length=128, temperature=0.,
              cfg_scale=0., remasking='low_confidence', mask_id=126336, return_order=False):
 
-    
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     prompt_index = (x != mask_id)
     if return_order:
         orders = {}
@@ -263,14 +349,13 @@ def generate(model, prompt, steps=128, gen_length=128, block_length=128, tempera
 def generate_with_pc_sampler(model, prompt, steps=128, gen_length=128, block_length=128, lambd=1, alpha=1, baseline_name='P_baseline.json', temperature=0.,
                   cfg_scale=0., remasking='low_confidence', mask_id=126336, return_order=False):
     
-    global BASE_LINE
-    if BASE_LINE is None:
-        load_baseline(model, baseline_name)
+    device = _get_model_device(model, default_device=prompt.device)
+    bg_freq = load_baseline(model, baseline_name, device=device)
     if return_order:
         orders = {}
     
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
 
     prompt_index = (x != mask_id)
 
@@ -296,6 +381,9 @@ def generate_with_pc_sampler(model, prompt, steps=128, gen_length=128, block_len
             else:
                 logits = model(x).logits
 
+            if logits.shape[-1] > bg_freq.shape[0]:
+                bg_freq = load_baseline(model, baseline_name, vocab_size=logits.shape[-1], device=device)
+
             logits_with_noise = add_gumbel_noise(logits, temperature=temperature)
             x0 = torch.argmax(logits_with_noise, dim=-1) # b, l
 
@@ -317,7 +405,7 @@ def generate_with_pc_sampler(model, prompt, steps=128, gen_length=128, block_len
                 token_ids=x0[:, prompt.shape[1] + num_block * block_length:prompt.shape[1] + (num_block + 1) * block_length],
                 lambda_val=lambd,
                 alpha=alpha,
-                bg_freq_tensor=BASE_LINE
+                bg_freq_tensor=bg_freq
             )
             
             confidence = torch.where(mask_index[:, prompt.shape[1] + num_block * block_length:prompt.shape[1] + (num_block + 1) * block_length], x0_p, -np.inf)
@@ -328,7 +416,7 @@ def generate_with_pc_sampler(model, prompt, steps=128, gen_length=128, block_len
                 if return_order:
                     if num_block+1 not in orders:
                         orders[num_block+1] = []
-                    orders[num_block+1].append(select_index.tolist())
+                    orders[num_block+1].append((select_index + num_block * block_length).tolist())
             x[transfer_index] = x0[transfer_index]
     if return_order:
         return x, orders
@@ -338,8 +426,9 @@ def generate_with_pc_sampler(model, prompt, steps=128, gen_length=128, block_len
 def generate_with_eb_sampler(model, prompt, gamma=0.1, gen_length=128, temperature=0.,
                        cfg_scale=0., mask_id=126336):
     
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     prompt_index = (x != mask_id)
 
     while (x == mask_id).any():
@@ -397,8 +486,9 @@ def generate_with_fast_dllm(model, prompt, steps=128, gen_length=128, block_leng
         remasking: Remasking strategy. 'low_confidence' or 'random'.
         mask_id: The toke id of [MASK] is 126336.
     '''
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
 
     assert gen_length % block_length == 0
     num_blocks = gen_length // block_length
@@ -429,8 +519,9 @@ def generate_with_fast_dllm(model, prompt, steps=128, gen_length=128, block_leng
 @torch.no_grad()
 def generate_with_entropy(model, prompt, steps=128, gen_length=128, block_length=128, temperature=0.,
                             cfg_scale=0., remasking='low_confidence', mask_id=126336, return_order=False):
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     if return_order:
         orders = {}
 
@@ -467,10 +558,9 @@ def generate_with_entropy(model, prompt, steps=128, gen_length=128, block_length
             else:
                 raise NotImplementedError(remasking)
 
-            x0_p[:, prompt.shape[1] + (num_block + 1) * block_length:] = -np.inf
-
             x0 = torch.where(mask_index, x0, x)
             x0_p = entropy_function(p[:, prompt.shape[1]:])
+            x0_p[:, (num_block + 1) * block_length:] = -np.inf
             confidence = torch.where(mask_index[:, prompt.shape[1]:], x0_p, -np.inf)
 
             transfer_index = torch.zeros_like(x0, dtype=torch.bool, device=x0.device)
@@ -489,8 +579,9 @@ def generate_with_entropy(model, prompt, steps=128, gen_length=128, block_length
 @torch.no_grad()
 def generate_with_margin(model, prompt, steps=128, gen_length=128, block_length=128, temperature=0.,
                             cfg_scale=0., remasking='low_confidence', mask_id=126336, return_order=False):
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     if return_order:
         orders = {}
 
@@ -527,10 +618,9 @@ def generate_with_margin(model, prompt, steps=128, gen_length=128, block_length=
             else:
                 raise NotImplementedError(remasking)
 
-            x0_p[:, prompt.shape[1] + (num_block + 1) * block_length:] = -np.inf
-
             x0 = torch.where(mask_index, x0, x)
             x0_p = margin_function(p[:, prompt.shape[1]:])
+            x0_p[:, (num_block + 1) * block_length:] = -np.inf
             confidence = torch.where(mask_index[:, prompt.shape[1]:], x0_p, -np.inf)
 
             transfer_index = torch.zeros_like(x0, dtype=torch.bool, device=x0.device)
@@ -550,12 +640,11 @@ def generate_with_margin(model, prompt, steps=128, gen_length=128, block_length=
 def generate_with_linear_position(model, prompt, steps=128, gen_length=128, block_length=128, lambd=1, alpha=1, baseline_name='P_baseline.json', temperature=0.,
                   cfg_scale=0., remasking='low_confidence', mask_id=126336, return_order=False):
     
-    global BASE_LINE
-    if BASE_LINE is None:
-        load_baseline(model, baseline_name)    
+    device = _get_model_device(model, default_device=prompt.device)
+    bg_freq = load_baseline(model, baseline_name, device=device)
     
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     if return_order:
         orders = {}
 
@@ -583,6 +672,9 @@ def generate_with_linear_position(model, prompt, steps=128, gen_length=128, bloc
             else:
                 logits = model(x).logits
 
+            if logits.shape[-1] > bg_freq.shape[0]:
+                bg_freq = load_baseline(model, baseline_name, vocab_size=logits.shape[-1], device=device)
+
             logits_with_noise = add_gumbel_noise(logits, temperature=temperature)
             x0 = torch.argmax(logits_with_noise, dim=-1) # b, l
 
@@ -604,7 +696,7 @@ def generate_with_linear_position(model, prompt, steps=128, gen_length=128, bloc
                 token_ids=x0[:, prompt.shape[1] + num_block * block_length:prompt.shape[1] + (num_block + 1) * block_length],
                 lambda_val=lambd,
                 alpha=alpha,
-                bg_freq_tensor=BASE_LINE
+                bg_freq_tensor=bg_freq
             )
             
             confidence = torch.where(mask_index[:, prompt.shape[1] + num_block * block_length:prompt.shape[1] + (num_block + 1) * block_length], x0_p, -np.inf)
@@ -615,7 +707,7 @@ def generate_with_linear_position(model, prompt, steps=128, gen_length=128, bloc
                 if return_order:
                     if num_block+1 not in orders:
                         orders[num_block+1] = []
-                    orders[num_block+1].append(select_index.tolist())
+                    orders[num_block+1].append((select_index + num_block * block_length).tolist())
             x[transfer_index] = x0[transfer_index]
     if return_order:
         return x, orders
@@ -624,13 +716,14 @@ def generate_with_linear_position(model, prompt, steps=128, gen_length=128, bloc
 @torch.no_grad()
 def generate_with_remdm(model, prompt, gen_length=32, init_unmask_ratio=0.875, unmask_k=1, loop_steps=32, temperature=0., cfg_scale=0., remasking='low_confidence', mask_id=126336, tokenizer=None):
     assert 0.0 <= init_unmask_ratio <= 1.0, "init_unmask_ratio must be between 0 and 1"
-    num_initial_tokens = gen_length * init_unmask_ratio
-    assert num_initial_tokens == int(num_initial_tokens), "gen_length * init_unmask_ratio must be an integer"
-    num_initial_tokens = int(num_initial_tokens)
+    num_initial_tokens_float = gen_length * init_unmask_ratio
+    assert math.isclose(num_initial_tokens_float, round(num_initial_tokens_float), abs_tol=1e-6), "gen_length * init_unmask_ratio must be an integer"
+    num_initial_tokens = int(round(num_initial_tokens_float))
     assert gen_length % unmask_k == 0, "gen_length must be divisible by unmask_k"
     assert num_initial_tokens % unmask_k == 0, "init_unmask_ratio * gen_length must be divisible by unmask_k"
-    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long).to(model.device)
-    x[:, :prompt.shape[1]] = prompt.clone()
+    device = _get_model_device(model, default_device=prompt.device)
+    x = torch.full((1, prompt.shape[1] + gen_length), mask_id, dtype=torch.long, device=device)
+    x[:, :prompt.shape[1]] = prompt.to(device).clone()
     prompt_index = (x != mask_id)
     num_loops = num_initial_tokens // unmask_k
     for _ in range(num_loops):
@@ -654,7 +747,6 @@ def generate_with_remdm(model, prompt, gen_length=32, init_unmask_ratio=0.875, u
         confidence = torch.where(mask_index, x0_p, -torch.inf)
         _, select_indices = torch.topk(confidence, k=unmask_k)
         x[0, select_indices] = x0[0, select_indices]
-        x_result = tokenizer.decode(x[0, prompt.shape[1]:], skip_special_tokens=False)
     for _ in range(loop_steps):
         unmasked_gen_index = (x != mask_id) & (~prompt_index)
         num_unmasked_gen = torch.sum(unmasked_gen_index).item()
@@ -692,7 +784,6 @@ def generate_with_remdm(model, prompt, gen_length=32, init_unmask_ratio=0.875, u
         confidence_for_unmasking = torch.where(mask_index_after_remask, x0_p_new, -torch.inf)
         _, unmask_indices = torch.topk(confidence_for_unmasking, k=current_remask_k)
         x[0, unmask_indices] = x0[0, unmask_indices]
-        x_result = tokenizer.decode(x[0, prompt.shape[1]:], skip_special_tokens=False)
     while (x == mask_id).any():
         mask_index = (x == mask_id)
         num_masked_left = torch.sum(mask_index).item()
@@ -715,5 +806,4 @@ def generate_with_remdm(model, prompt, gen_length=32, init_unmask_ratio=0.875, u
         confidence = torch.where(mask_index, x0_p, -torch.inf)
         _, select_indices = torch.topk(confidence, k=current_unmask_k)
         x[0, select_indices] = x0[0, select_indices]
-        x_result = tokenizer.decode(x[0, prompt.shape[1]:], skip_special_tokens=False)
     return x

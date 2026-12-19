@@ -1,10 +1,13 @@
 transformers==4.49.0
 lm_eval==0.4.8
 accelerate==0.34.2
+datasets>=2.14,<4.0
 antlr4-python3-runtime==4.11
 math_verify
 sympy
 hf_xet
-torch
-tqdm
-seaborn
+torch>=2.0
+numpy>=1.24
+tqdm>=4.65
+matplotlib>=3.7
+seaborn>=0.12

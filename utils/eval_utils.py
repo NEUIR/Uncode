@@ -27,18 +27,50 @@ def query_extract(input, task):
     else:
         raise NotImplementedError(f"Mode {task} not implemented.")
     
+def _resolve_data_path(data_path):
+    raw_path = os.fspath(data_path)
+    candidates = [
+        raw_path,
+        os.path.join(project_root, raw_path),
+    ]
+    if raw_path.startswith("../data/") or raw_path.startswith("..\\data\\"):
+        candidates.append(os.path.join(project_root, raw_path[3:]))
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return raw_path
+
+
+def _ensure_parent_dir(file_path):
+    parent_dir = os.path.dirname(os.path.abspath(os.fspath(file_path)))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
+
+def _iter_args(args):
+    if args is None:
+        return []
+    if isinstance(args, dict):
+        return list(args.items())
+    return list(vars(args).items())
+
+
 def load_dataset(data_path, task):
+    resolved_path = _resolve_data_path(data_path)
     if task == 'sudoku':
-        dataset = load_sudoku_dataset(data_path)
+        dataset = load_sudoku_dataset(resolved_path)
         if not dataset:
             raise ValueError(f"Error: Dataset file '{data_path}' not found.")
         return dataset
     else:
-        data_json = load_json_or_jsonl(data_path)
-        dataset = []
-        for key in data_json.keys():
-            dataset.append(data_json[key])
-        return dataset
+        data_json = load_json_or_jsonl(resolved_path)
+        if isinstance(data_json, list):
+            return data_json
+        if isinstance(data_json, dict):
+            if data_json and all(isinstance(v, dict) for v in data_json.values()):
+                return list(data_json.values())
+            return [data_json]
+        raise ValueError(f"Unsupported dataset structure in '{resolved_path}': {type(data_json).__name__}")
     
     
 
@@ -57,22 +89,22 @@ def eval_countdown(results, dataset, result_path, args):
 
     print('----------------- Finish Answering -------------------')
 
-
+    _ensure_parent_dir(result_path)
+    accuracy = true_num / len(dataset) if dataset else 0.0
     with open(result_path, 'a', encoding='utf-8') as file:
 
         file.write("----------------- Args Configuration -------------------\n")
-        for arg in vars(args):
-            file.write(f"{arg}: {getattr(args, arg)}\n")
+        for arg, val in _iter_args(args):
+            file.write(f"{arg}: {val}\n")
         file.write("\n\n")
 
-        file.write(f"Total Accuracy: {true_num / len(dataset)}\n")
+        file.write(f"Total Accuracy: {accuracy}\n")
         file.write("\n\n")
         
         
 
 def eval_humaneval(results, dataset, result_dir):
-    if not os.path.exists(result_dir):
-        os.makedirs(result_dir)
+    os.makedirs(result_dir, exist_ok=True)
         
     for index in range(len(results)):
         answer = results[index]
@@ -147,8 +179,7 @@ Problem description: {text}
     return output_paths
 
 def eval_mbpp(results, dataset, result_dir):
-    if not os.path.exists(result_dir):
-        os.makedirs(result_dir)
+    os.makedirs(result_dir, exist_ok=True)
         
     generate_mbpp_test_files(dataset, results, Path(result_dir))
     
@@ -176,14 +207,16 @@ def eval_math500(results, dataset, result_path, args):
 
     print('----------------- Finish Answering -------------------')
 
+    _ensure_parent_dir(result_path)
+    accuracy = true_num / len(dataset) if dataset else 0.0
     with open(result_path, 'a', encoding='utf-8') as file:
 
         file.write("----------------- Args Configuration -------------------\n")
-        for arg in vars(args):
-            file.write(f"{arg}: {getattr(args, arg)}\n")
+        for arg, val in _iter_args(args):
+            file.write(f"{arg}: {val}\n")
         file.write("\n\n")
 
-        file.write(f"Total Accuracy: {true_num / len(dataset)}\n")
+        file.write(f"Total Accuracy: {accuracy}\n")
         file.write("\n\n")
         
         
@@ -215,13 +248,14 @@ def eval_sudoku(results, dataset, result_path, args):
 
     print('----------------- Finish Answering -------------------')
     
-    accuracy = true_num / len(dataset)
+    accuracy = true_num / len(dataset) if dataset else 0.0
     print(f"Final Accuracy: {accuracy:.4f} ({true_num}/{len(dataset)})")
 
+    _ensure_parent_dir(result_path)
     with open(result_path, 'a', encoding='utf-8') as file:
         file.write("----------------- Args Configuration -------------------\n")
-        for arg in vars(args):
-            file.write(f"{arg}: {getattr(args, arg)}\n")
+        for arg, val in _iter_args(args):
+            file.write(f"{arg}: {val}\n")
         file.write("\n")
         
         file.write(f"Total Accuracy: {accuracy}\n")

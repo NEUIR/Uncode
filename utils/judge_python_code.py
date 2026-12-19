@@ -7,15 +7,17 @@ import argparse
 
 def run_python_file(file_path):
     try:
-        compile(open(file_path, 'rb').read(), file_path, 'exec')
+        with open(file_path, 'rb') as f:
+            source = f.read()
+        compile(source, file_path, 'exec')
         result = subprocess.run(
             [sys.executable, file_path],
             capture_output=True,
             text=True,
             timeout=10
         )
-        if result.stderr:
-            return file_path, "RuntimeError", result.stderr.strip()
+        if result.returncode != 0 or result.stderr:
+            return file_path, "RuntimeError", result.stderr.strip() or f"Exited with code {result.returncode}"
         else:
             return file_path, "Success", result.stdout.strip()
     except SyntaxError as e:
@@ -43,7 +45,7 @@ def main():
     success_count = 0
     results = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() * 2) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=(os.cpu_count() or 1) * 2) as executor:
         future_to_file = {executor.submit(run_python_file, f): f for f in py_files}
 
         for future in concurrent.futures.as_completed(future_to_file):
@@ -57,6 +59,9 @@ def main():
 
     accuracy = (success_count / total_files) * 100 if total_files > 0 else 0
 
+    output_dir = os.path.dirname(os.path.abspath(args.output_path))
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
     with open(args.output_path, 'w', encoding='utf-8') as f:
         f.write("=== Execution Results Summary ===\n")
         f.write(f"Total files: {total_files}\n")
