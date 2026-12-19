@@ -51,10 +51,10 @@
 </div>
 
 <p align="center">
+  <a href="#quickstart">⚡ 30s Quickstart</a> •
   <a href="#introduction">📖 Introduction</a> •
   <a href="#news">🎉 News</a> •
   <a href="#setup">⚙️ Setup</a> •
-  <a href="#cpu-quickstart">⚡ CPU Quickstart</a> •
   <a href="#evaluation">📃 Evaluation</a> •
   <a href="#trajectory">📈 Trajectory</a> •
   <a href="#algorithm">💻 Algorithm</a> •
@@ -74,6 +74,48 @@
 - **直达入口**：[项目主页](https://passionate11.github.io/Uncode-project-page/) · [Unmasking Order 主题导读](https://passionate11.github.io/unmasking-order/) · [交互式 HF Space](https://huggingface.co/spaces/chengpingan/unmasking-order-in-diffusion-language-models) · [Table 1 结果 CSV](https://huggingface.co/datasets/chengpingan/masked-diffusion-decoder-results) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25407571) · [ModelScope 镜像](https://modelscope.cn/datasets/pingan1112321/masked-diffusion-decoder-results)
 
 </details>
+
+<a id="quickstart"></a>
+<a id="cpu-quickstart"></a>
+## ⚡ 30-Second Quickstart (Zero GPU)
+
+Verify UNCODE's calibration formula, bundled LLaDA &amp; Dream reference corpora, and decoding debiasing **in under 1 second on CPU — with zero GPU and zero model downloads**:
+
+### Option 1 — One-Click Colab (Zero Local Setup)
+
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/NEUIR/Uncode/blob/master/notebooks/uncode_quickstart.ipynb)
+
+Launch [`notebooks/uncode_quickstart.ipynb`](notebooks/uncode_quickstart.ipynb) directly on Free CPU Colab for interactive calibration plots, decoding bias diagnostics, and trajectory heatmaps (plus an optional 1-example LLaDA-8B-Instruct GPU smoke check).
+
+### Option 2 — 3-Line Local CPU Demo (`< 1s`, 0 GPU)
+
+```bash
+git clone https://github.com/NEUIR/Uncode.git && cd Uncode
+pip install -e .
+uncode-demo --corpus llada --gen-length 16 --steps 16   # or: python examples/cpu_demo.py
+```
+
+Switch `--corpus dream` to inspect the bundled Dream-7B reference prior, or pass `--save-plot /tmp/uncode_demo.png` to export a 4-panel trajectory heatmap.
+
+### Option 3 — Full Paper Benchmark (GPU, LLaDA &amp; Dream)
+
+```bash
+pip install -r requirements.txt && pip install --no-deps -e .
+DEVICE=cuda:0 bash scripts/eval_pc_sampler.sh
+```
+
+### Quickstart Matrix
+
+| Goal | Hardware | Time | Command |
+| :--- | :--- | :--- | :--- |
+| **Zero-GPU Debiasing Demo** (LLaDA &amp; Dream priors) | CPU only | `< 1s` | `uncode-demo --corpus llada --gen-length 16 --steps 16` |
+| **Unit &amp; Regression Tests** (all 8 decoding modes) | CPU only | `~5s` | `pip install -e ".[dev]" && pytest -q` |
+| **Full 7-Benchmark Paper Eval** (LLaDA-8B / Dream-7B) | 1× CUDA GPU | Full run | `DEVICE=cuda:0 bash scripts/eval_pc_sampler.sh` |
+
+- **Programmatic API:** `from uncode import pc_sampler_function, load_baseline_prior, generate_with_pc_sampler` exposes the core calibration and generation routines directly.
+- **Portable shell runners:** All scripts in `scripts/eval_*.sh` run from either the repository root or `scripts/` and accept `DEVICE`, `MODEL_NAME`, `BASELINE_PATH`, and `RESULTS_DIR` environment overrides.
+
+---
 
 <a id="introduction"></a>
 ## 📖 Introduction
@@ -126,27 +168,6 @@ conda activate uncode
 pip install -r requirements.txt
 pip install --no-deps -e .
 ```
-
-<a id="cpu-quickstart"></a>
-## ⚡ 30-Second CPU Quickstart &amp; Reproducibility
-
-You can verify UNCODE's calibration formula, bundled LLaDA &amp; Dream reference corpora, and decoding debiasing **entirely on CPU with zero GPU and zero model downloads**:
-
-```bash
-# Minimal CPU-only install (torch + numpy)
-pip install -e ".[dev]"
-
-# 1. Run the <1s zero-GPU debiasing demo (LLaDA or Dream corpus)
-python examples/cpu_demo.py
-uncode-demo --corpus dream --gen-length 16 --steps 16
-
-# 2. Run the CPU unit & regression test suite across all 8 decoding modes
-pytest -q
-```
-
-- **Interactive notebook (no local setup):** Launch [`notebooks/uncode_quickstart.ipynb`](notebooks/uncode_quickstart.ipynb) directly in [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/NEUIR/Uncode/blob/master/notebooks/uncode_quickstart.ipynb) for interactive calibration plots and trajectory heatmaps on Free CPU Colab (plus an optional 1-example LLaDA-8B-Instruct GPU smoke check).
-- **Programmatic API:** `from uncode import pc_sampler_function, load_baseline_prior, generate_with_pc_sampler` exposes the core calibration and generation routines directly.
-- **Portable shell runners:** All scripts in `scripts/eval_*.sh` work from any working directory and support `DEVICE`, `MODEL_NAME`, and `BASELINE_PATH` environment overrides (e.g., `DEVICE=cuda:0 bash scripts/eval_pc_sampler.sh`).
 
 <a id="evaluation"></a>
 ## 📃 Evaluation
@@ -212,7 +233,7 @@ python eval.py \
 | Margin | `bash eval_margin.sh` | PC-Sampler | `bash eval_pc_sampler.sh` |
 | ReMDM | `bash eval_remdm.sh` | Linear-Position | `bash eval_linear_position.sh` |
 
-> All scripts live in `scripts/`. Run them from inside that folder (`cd scripts`).
+> All scripts live in `scripts/` and can be run from either the repository root (e.g. `bash scripts/eval_pc_sampler.sh`) or inside `scripts/` (`cd scripts`).
 
 ### Evaluation tools & consistency
 
