@@ -2,6 +2,8 @@ cff-version: 1.2.0
 message: "If you use UNCODE (formerly PC-Sampler), please cite the ACL 2026 paper below."
 title: "UNCODE: Unmasking Calibration for Decoding Debiasing in Masked Diffusion Models"
 type: software
+version: "1.0.0"
+date-released: "2026-12-19"
 repository-code: "https://github.com/NEUIR/Uncode"
 url: "https://passionate11.github.io/Uncode-project-page/"
 license: MIT
